@@ -28,11 +28,33 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           "$SDKMANAGER" --install "platforms;android-37.2" "build-tools;37.0.0" "platform-tools"
 
+      - name: Install stable debug keystore
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$DEBUG_KEYSTORE_B64" ]; then
+            mkdir -p "$HOME/.android"
+            printf '%s' "$DEBUG_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+            chmod 600 "$HOME/.android/debug.keystore"
+            echo "stable debug keystore installed"
+          else
+            echo "::warning::DEBUG_KEYSTORE_B64 missing; debug APK will use a per-run key"
+          fi
+
       - name: Build debug APK
         run: |
           rm -f gradle/gradle-daemon-jvm.properties
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug testDebugUnitTest
+
+      - name: Show APK signer
+        if: always()
+        run: |
+          APK=$(ls build/app/outputs/apk/debug/*.apk 2>/dev/null | head -1)
+          if [ -n "$APK" ]; then
+            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort | tail -1)
+            "$APKSIGNER" verify --print-certs "$APK" || true
+          fi
 
       - name: Upload APK
         if: always()

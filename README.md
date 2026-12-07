@@ -76,6 +76,14 @@
   并用 `--version` 确认确实是 ksud 后才以 uid 0 执行
 - “自动”按内置优先级选择已安装的管理器；只装 SukiSU Nova、没装官方 KernelSU 时也能选对
 
+### 1.5.1 的交接诊断
+
+- SukiSU Nova 的 `late-load` 会 double-fork：命令本身立刻返回 0，真正的 `init_module` 在孙进程里，
+  因此等待时间从 1.8s 提高到 20s
+- root 下先把 `kptr_restrict` 放开到 0（结束后恢复），避免 `/proc/kallsyms` 地址全为 0 导致符号绑定失败
+- `late-load` 失败时把内嵌 `*_kernelsu.ko` 提出来，用 `ksud insmod` 同步加载，失败原因会直接写进
+  `late-load.txt`，同时附上 `logcat -s KernelSU` 与 `dmesg` 末尾
+
 ## 构建
 
 | 项 | 版本 |

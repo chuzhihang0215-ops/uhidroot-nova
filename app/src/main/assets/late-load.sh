@@ -15,11 +15,19 @@ log() { echo "$*" 2>/dev/null | tee -a "$OUT"; chmod 666 "$OUT" 2>/dev/null; }
 SIGF=/proc/sys/kernel/module_sig_enforce
 SIGV=""
 KS_TMP=""
+KPTR_OLD=""
+DMESG_OLD=""
 cleanup() {
     [ -n "$KS_TMP" ] && rm -f "$KS_TMP" 2>/dev/null
     if [ -n "$SIGV" ] && [ -e "$SIGF" ]; then
         echo "$SIGV" > "$SIGF" 2>/dev/null
         log "[*] module_sig_enforce restored=$SIGV"
+    fi
+    if [ -n "$KPTR_OLD" ]; then
+        echo "$KPTR_OLD" > /proc/sys/kernel/kptr_restrict 2>/dev/null
+    fi
+    if [ -n "$DMESG_OLD" ]; then
+        echo "$DMESG_OLD" > /proc/sys/kernel/dmesg_restrict 2>/dev/null
     fi
 }
 # ---- 卸载 OPLUS 防 root 遥测模块（放在最前面：拿到 root 到卸载之间是唯一暴露窗口）。
@@ -145,6 +153,26 @@ if [ -f "$SIGF" ]; then
     [ -n "$SIGV" ] && echo 0 > "$SIGF" 2>/dev/null && log "[*] module_sig_enforce -> 0"
 fi
 
+# kptr_restrict=2 会把 /proc/kallsyms 的地址全部显示成 0，ksuinit 的符号重定位
+# 会把未导出符号绑定到 0，模块随后加载失败。root 下先放开到 0；退出时恢复。
+KPTR_OLD=$(cat /proc/sys/kernel/kptr_restrict 2>/dev/null)
+DMESG_OLD=$(cat /proc/sys/kernel/dmesg_restrict 2>/dev/null)
+if [ -n "$KPTR_OLD" ] && [ "$KPTR_OLD" != "0" ]; then
+    if echo 0 > /proc/sys/kernel/kptr_restrict 2>/dev/null; then
+        log "[*] kptr_restrict $KPTR_OLD -> 0"
+    else
+        log "[!] kptr_restrict=$KPTR_OLD，无法改为 0（kallsyms 可能全是 0）"
+    fi
+fi
+if [ -n "$DMESG_OLD" ] && [ "$DMESG_OLD" != "0" ]; then
+    echo 0 > /proc/sys/kernel/dmesg_restrict 2>/dev/null
+fi
+if [ -e /dev/kmsg ]; then
+    chmod 666 /dev/kmsg 2>/dev/null && log "[*] /dev/kmsg -> 666"
+fi
+MD=$(cat /proc/sys/kernel/modules_disabled 2>/dev/null)
+[ "$MD" = "1" ] && log "[!] modules_disabled=1：内核禁止加载模块，LKM 方案不可用"
+
 if grep -q "^kernelsu " /proc/modules 2>/dev/null; then
     log "[*] kernelsu already loaded (package name is fixed at load time; reboot to change)"
 else
@@ -154,31 +182,71 @@ else
     echo "$H" | grep -q -- "--allow-shell" && CAP_AS=1
     echo "$H" | grep -q -- "--package-name" && CAP_PN=1
     log "[*] caps kmi=$CAP_KMI allow_shell=$CAP_AS package_name=$CAP_PN"
+    # SukiSU Nova 的 late-load 会 double-fork：命令本身立刻返回 0，真正的
+    # init_module 在孙进程里进行。必须等足够久，不能沿用官方 ksud 的 1.8s。
+    wait_loaded() {
+        i=0
+        while [ $i -lt 40 ]; do
+            grep -q "^kernelsu " /proc/modules 2>/dev/null && return 0
+            [ -d /sys/module/kernelsu ] && return 0
+            i=$((i+1)); sleep 0.5
+        done
+        return 1
+    }
     try_load() {
         log "[*] late-load $*"
         "$KSUD" late-load "$@" >>"$OUT" 2>&1
         rc=$?
-        i=0
-        while [ $i -lt 6 ]; do
-            grep -q "^kernelsu " /proc/modules && break
-            i=$((i+1)); sleep 0.3
-        done
-        if grep -q "^kernelsu " /proc/modules; then log "[+] loaded rc=$rc"; return 0; fi
-        log "[-] not loaded rc=$rc"; return 1
+        if wait_loaded; then log "[+] loaded rc=$rc"; return 0; fi
+        log "[-] not loaded after 20s rc=$rc"
+        return 1
     }
     OK=0
+    INSMOD_USED=0
     # VERIFIED ORDER (OnePlus 13 / 6.6.118 / ksud 3.3.1).
     # Plain "--allow-shell --package-name" is the one that works.  Passing --kmi
     # explicitly produced a malformed load state: the manager hung on its splash
     # screen and a later userspace reboot took the display HAL chain down.
     # No positional argument is accepted at all ("unexpected argument 'auto'").
-    if [ $OK = 0 ] && [ $CAP_AS = 1 ] && [ $CAP_PN = 1 ]; then
+    if [ $CAP_AS = 1 ] && [ $CAP_PN = 1 ]; then
         try_load --allow-shell --package-name "$MGR_PKG" && OK=1
     fi
     if [ $OK = 0 ] && [ $CAP_AS = 1 ]; then
         try_load --allow-shell && OK=1
     fi
-    if [ $OK = 0 ]; then try_load && OK=1; fi
+
+    # 备用同步路径：把内嵌 ko 提出来，用 insmod 直接加载。insmod 不 daemonize，
+    # 失败原因会直接落在日志里（vermagic / signature / symbol / modules_disabled）。
+    if [ $OK = 0 ]; then
+        KO=/data/local/tmp/kernelsu.ko
+        rm -f "$KO"
+        if "$KSUD" debug extract-binary "${KMI}_kernelsu.ko" "$KO" >>"$OUT" 2>&1; then
+            log "[*] insmod fallback: $KO"
+            "$KSUD" insmod "$KO" allow_shell=1 >>"$OUT" 2>&1
+            irc=$?
+            log "[*] insmod rc=$irc"
+            if wait_loaded; then OK=1; INSMOD_USED=1; log "[+] loaded by insmod"; fi
+        else
+            log "[!] extract ${KMI}_kernelsu.ko failed (debug extract-binary)"
+        fi
+    fi
+
+    if [ $OK = 0 ]; then
+        log "[diag] modules_disabled=${MD:-?} kptr=$(cat /proc/sys/kernel/kptr_restrict 2>/dev/null) sig=$(cat "$SIGF" 2>/dev/null)"
+        log "[diag] $(grep -E '^(Uid|CapEff):' /proc/self/status 2>/dev/null | tr '\n' ' ')"
+        log "[diag] kallsyms_head=$(head -1 /proc/kallsyms 2>/dev/null)"
+        log "[diag] kmsg=$(ls -l /dev/kmsg 2>&1)"
+        {
+            echo "--- logcat KernelSU ---"
+            logcat -d -t 500 -s KernelSU:* 2>/dev/null | tail -40
+            echo "--- dmesg tail ---"
+            dmesg 2>/dev/null | tail -40
+        } >> "$OUT" 2>&1
+    fi
+    if [ $OK = 1 ] && [ $INSMOD_USED = 1 ]; then
+        log "[*] insmod ok, running late-load userspace setup"
+        "$KSUD" late-load --allow-shell --package-name "$MGR_PKG" >>"$OUT" 2>&1
+    fi
     log "[*] ladder ok=$OK"
 fi
 
