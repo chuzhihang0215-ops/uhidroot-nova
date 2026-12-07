@@ -15,10 +15,12 @@ log() { echo "$*" 2>/dev/null | tee -a "$OUT"; chmod 666 "$OUT" 2>/dev/null; }
 SIGF=/proc/sys/kernel/module_sig_enforce
 SIGV=""
 KS_TMP=""
+EXTRACTED_KO=""
 KPTR_OLD=""
 DMESG_OLD=""
 cleanup() {
     [ -n "$KS_TMP" ] && rm -f "$KS_TMP" 2>/dev/null
+    [ -n "$EXTRACTED_KO" ] && rm -f "$EXTRACTED_KO" 2>/dev/null
     if [ -n "$SIGV" ] && [ -e "$SIGF" ]; then
         echo "$SIGV" > "$SIGF" 2>/dev/null
         log "[*] module_sig_enforce restored=$SIGV"
@@ -191,6 +193,9 @@ else
             [ -d /sys/module/kernelsu ] && return 0
             i=$((i+1)); sleep 0.5
         done
+        # 模块被 SUSFS/隐藏逻辑从 /proc/modules 过滤时，用内核接口再确认一次。
+        _kv=$("$KSUD" debug version 2>/dev/null | sed -n 's/^Kernel Version: //p')
+        [ -n "$_kv" ] && [ "$_kv" != "0" ] && return 0
         return 1
     }
     try_load() {
@@ -201,34 +206,55 @@ else
         log "[-] not loaded after 20s rc=$rc"
         return 1
     }
-    OK=0
-    INSMOD_USED=0
-    # VERIFIED ORDER (OnePlus 13 / 6.6.118 / ksud 3.3.1).
-    # Plain "--allow-shell --package-name" is the one that works.  Passing --kmi
-    # explicitly produced a malformed load state: the manager hung on its splash
-    # screen and a later userspace reboot took the display HAL chain down.
-    # No positional argument is accepted at all ("unexpected argument 'auto'").
-    if [ $CAP_AS = 1 ] && [ $CAP_PN = 1 ]; then
-        try_load --allow-shell --package-name "$MGR_PKG" && OK=1
-    fi
-    if [ $OK = 0 ] && [ $CAP_AS = 1 ]; then
-        try_load --allow-shell && OK=1
+
+    # 管理器自带的 ko 优先；SukiSU Nova 的 CI/manager-only 包可能只带部分 KMI
+    # （r1 只有 android16-6.12 / android17-6.18），根本没有本机的 android15-6.6。
+    # 这种情况下使用 App 内置的同证书 ko，再走同步 insmod。
+    KO_ASSET="${KMI}_kernelsu.ko"
+    KO_TMP=/data/local/tmp/ksud-ko.$$
+    KO_FALLBACK="$(dirname "$OUT")/kernelsu.ko"
+    MANAGER_KO=""
+    BUNDLED=0
+    rm -f "$KO_TMP"
+    if "$KSUD" debug extract-binary "$KO_ASSET" "$KO_TMP" >>"$OUT" 2>&1; then
+        MANAGER_KO="$KO_TMP"; EXTRACTED_KO="$KO_TMP"
+        log "[*] manager embeds $KO_ASSET"
+    else
+        log "[!] manager 没有内嵌 $KO_ASSET"
+        if [ "$KMI" = "android15-6.6" ] && [ -f "$KO_FALLBACK" ]; then
+            MANAGER_KO="$KO_FALLBACK"; BUNDLED=1
+            log "[*] 使用内置 $KO_ASSET（管理器证书哈希已匹配）"
+        fi
     fi
 
-    # 备用同步路径：把内嵌 ko 提出来，用 insmod 直接加载。insmod 不 daemonize，
-    # 失败原因会直接落在日志里（vermagic / signature / symbol / modules_disabled）。
-    if [ $OK = 0 ]; then
-        KO=/data/local/tmp/kernelsu.ko
-        rm -f "$KO"
-        if "$KSUD" debug extract-binary "${KMI}_kernelsu.ko" "$KO" >>"$OUT" 2>&1; then
-            log "[*] insmod fallback: $KO"
-            "$KSUD" insmod "$KO" allow_shell=1 >>"$OUT" 2>&1
-            irc=$?
-            log "[*] insmod rc=$irc"
-            if wait_loaded; then OK=1; INSMOD_USED=1; log "[+] loaded by insmod"; fi
-        else
-            log "[!] extract ${KMI}_kernelsu.ko failed (debug extract-binary)"
+    OK=0
+    INSMOD_USED=0
+    if [ -n "$MANAGER_KO" ] && [ "$BUNDLED" = 0 ]; then
+        # VERIFIED ORDER (OnePlus 13 / 6.6.118 / ksud 3.3.1).
+        # Plain "--allow-shell --package-name" is the one that works.  Passing --kmi
+        # explicitly produced a malformed load state: the manager hung on its splash
+        # screen and a later userspace reboot took the display HAL chain down.
+        if [ $CAP_AS = 1 ] && [ $CAP_PN = 1 ]; then
+            try_load --allow-shell --package-name "$MGR_PKG" && OK=1
         fi
+        if [ $OK = 0 ] && [ $CAP_AS = 1 ]; then
+            try_load --allow-shell && OK=1
+        fi
+    fi
+
+    # 同步路径：insmod 不 daemonize，失败原因会直接落在日志里
+    # （vermagic / signature / symbol / modules_disabled）。
+    if [ $OK = 0 ] && [ -n "$MANAGER_KO" ]; then
+        log "[*] insmod $MANAGER_KO"
+        "$KSUD" insmod "$MANAGER_KO" allow_shell=1 >>"$OUT" 2>&1
+        irc=$?
+        log "[*] insmod rc=$irc"
+        if wait_loaded; then OK=1; INSMOD_USED=1; log "[+] loaded by insmod"; fi
+    fi
+
+    if [ $OK = 1 ] && [ $INSMOD_USED = 1 ]; then
+        log "[*] insmod ok, running late-load userspace setup"
+        "$KSUD" late-load --allow-shell --package-name "$MGR_PKG" >>"$OUT" 2>&1
     fi
 
     if [ $OK = 0 ]; then
@@ -238,14 +264,10 @@ else
         log "[diag] kmsg=$(ls -l /dev/kmsg 2>&1)"
         {
             echo "--- logcat KernelSU ---"
-            logcat -d -t 500 -s KernelSU:* 2>/dev/null | tail -40
+            logcat -d -s KernelSU:* 2>/dev/null | tail -80
             echo "--- dmesg tail ---"
             dmesg 2>/dev/null | tail -40
         } >> "$OUT" 2>&1
-    fi
-    if [ $OK = 1 ] && [ $INSMOD_USED = 1 ]; then
-        log "[*] insmod ok, running late-load userspace setup"
-        "$KSUD" late-load --allow-shell --package-name "$MGR_PKG" >>"$OUT" 2>&1
     fi
     log "[*] ladder ok=$OK"
 fi

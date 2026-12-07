@@ -75,6 +75,10 @@
   App 与 `late-load.sh` 改为按内容（`late-load` + 内嵌 `_kernelsu.ko`）识别，
   并用 `--version` 确认确实是 ksud 后才以 uid 0 执行
 - “自动”按内置优先级选择已安装的管理器；只装 SukiSU Nova、没装官方 KernelSU 时也能选对
+- SukiSU Nova 的 CI/manager-only 包可能只带部分 KMI 的 ko（例如 r1 只有 android16-6.12、
+  android17-6.18）。App 内置了 `android15-6.6_kernelsu.ko`（取自官方 v3.0.0，证书哈希与 r1
+  相同），管理器缺这个 KMI 时自动用内置 ko 走 `ksud insmod`
+  （`app/src/main/assets/kernelsu.ko`，sha256 `aa1554a6e67393d0f20308fe26867b7187839b26150b376588ada7438dc47ebd`）
 
 ### 1.5.1 的交接诊断
 

@@ -331,6 +331,6 @@ class Cve99491Backend(
 
     private companion object {
         /** profile.json 由选中的配置档内容动态写入，不在此列。 */
-        val ASSETS = listOf("tool", "late-load.sh")
+        val ASSETS = listOf("tool", "late-load.sh", "kernelsu.ko")
     }
 }

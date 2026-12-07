@@ -45,7 +45,7 @@ object Cve99491Command {
          * 它映射着 <workDir>/tool，直接 cp 会得到 Text file busy (ETXTBSY)。
          * 只做 unlink（rm -f）：路径消失后 cp 会创建新 inode，驻留进程继续用旧 inode。
          * 千万不要 kill 那个驻留进程——它占着内核侧仍被引用的槽位，杀掉会踩到悬空指针（实测导致内核 panic）。 */
-        sb.append("; rm -f ").append(w).append("/tool ").append(w).append("/profile.json ").append(w).append("/late-load.sh")
+        sb.append("; rm -f ").append(w).append("/tool ").append(w).append("/profile.json ").append(w).append("/late-load.sh ").append(w).append("/kernelsu.ko")
         /* late-load.sh 会把管理器的 libksud.so 拷成 /data/local/tmp/ksud.<pid>（5.2 MB/次）。
          * 它的 EXIT trap 理论上会删，但实测有漏（多次运行攒了 12 个 60 MB）——每次运行前兜底清一次。 */
         sb.append("; rm -f ").append(w).append("/reclaim-calib")
@@ -55,6 +55,7 @@ object Cve99491Command {
         sb.append(" && cp ").append(b).append("/tool ").append(w).append("/tool")
         sb.append(" && cp ").append(b).append("/profile.json ").append(w).append("/profile.json")
         sb.append(" && cp ").append(b).append("/late-load.sh ").append(w).append("/late-load.sh")
+        sb.append(" && cp ").append(b).append("/kernelsu.ko ").append(w).append("/kernelsu.ko")
         sb.append(" && chmod 755 ").append(w).append("/tool ").append(w).append("/late-load.sh")
         sb.append(" && cd ").append(w)
         /* 内核面包屑：硬复位后 last_kmsg/minidump 里能看到最后一条，弥补 tool.log 被复位截断。

@@ -65,6 +65,7 @@ class Cve99491CommandTest {
         assertTrue(cmd.contains("驻留进程仍在"))
         /* 拷贝仍然是 && 串联：任何一步失败都不会带着旧 tool 继续跑 */
         assertTrue(cmd.contains("&& cp '/data/local/tmp/stage'/tool"))
+        assertTrue(cmd.contains("&& cp '/data/local/tmp/stage'/kernelsu.ko"))
         assertTrue(cmd.contains("&& chmod 755"))
     }
 
