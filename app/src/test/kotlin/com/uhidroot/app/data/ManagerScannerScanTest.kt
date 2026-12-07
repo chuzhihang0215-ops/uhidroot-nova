@@ -95,6 +95,20 @@ class ManagerScannerScanTest {
     }
 
     @Test
+    fun `scan scans every library of a known manager even with a short random name`() {
+        install(
+            "com.sukisu.nova",
+            system = false,
+            ksud = true,
+            daemonLib = "libabc.so",
+            content = "late-load_kernelsu.ko" + "x".repeat(1024 * 1024),
+        )
+        val result = ManagerScanner.scan(pm, app.packageName)
+        assertEquals(1, result.size)
+        assertTrue(result[0].hasKsud)
+    }
+
+    @Test
     fun `scan reports hasKsud false when the lib dir is empty`() {
         install("com.example.bare", system = false, ksud = false)
         val result = ManagerScanner.scan(pm, app.packageName)

@@ -36,8 +36,12 @@ object ManagerScanner {
     private const val MAX_DAEMON_BYTES = 32L * 1024 * 1024
     private const val SCAN_CHUNK_BYTES = 256 * 1024
 
-    /** Returns the first supported manager daemon binary in [nativeLibDir], or null. */
-    fun findDaemonBinary(nativeLibDir: String?): File? {
+    /**
+     * Returns the first supported manager daemon binary in [nativeLibDir], or null.
+     * [packageName] lets a known manager scan every library in its own directory;
+     * unrelated apps are limited to random-looking names so games are not read.
+     */
+    fun findDaemonBinary(nativeLibDir: String?, packageName: String? = null): File? {
         val dir = nativeLibDir
             ?.takeIf { it.isNotBlank() }
             ?.let(::File)
@@ -48,9 +52,14 @@ object ManagerScanner {
             File(dir, name).takeIf(File::isFile)?.let { return it }
         }
 
+        val knownManager = packageName != null &&
+            (packageName in BUILTIN ||
+                packageName.contains("sukisu", ignoreCase = true) ||
+                packageName.contains("kernelsu", ignoreCase = true))
         return dir.listFiles()
             ?.asSequence()
-            ?.filter { it.isFile && RANDOMIZED_DAEMON_NAME.matches(it.name) }
+            ?.filter { it.isFile && it.name.startsWith("lib") && it.name.endsWith(".so") }
+            ?.filter { knownManager || RANDOMIZED_DAEMON_NAME.matches(it.name) }
             ?.filter { it.length() in MIN_DAEMON_BYTES..MAX_DAEMON_BYTES }
             ?.firstOrNull(::containsDaemonMarkers)
     }
@@ -119,7 +128,7 @@ object ManagerScanner {
                 ManagerCandidate(
                     packageName = pi.packageName,
                     label = ai.loadLabel(pm).toString(),
-                    hasKsud = findDaemonBinary(ai.nativeLibraryDir) != null,
+                    hasKsud = findDaemonBinary(ai.nativeLibraryDir, pi.packageName) != null,
                     builtin = pi.packageName in BUILTIN,
                 )
             }
