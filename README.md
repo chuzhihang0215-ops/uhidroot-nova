@@ -1,3 +1,5 @@
+[English](README.en.md)
+
 # uhidroot
 
 基于 CVE-2026-99491 和 CVE-2026-98499，面向欧加真设备的免解锁 Bootloader 临时 root 实现，成功率95%以上，快速路径命中时耗时约3s。
